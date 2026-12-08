@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
+import {
+  fetchServerState, syncAllocations, syncClass, syncDeptConfig,
+  syncHod, syncRep, syncStaff, syncTimetableSlot
+} from './api';
 import { AdminView } from './components/AdminView';
 import { AuraBackground } from './components/AuraBackground';
 import { CollegeLogo } from './components/CollegeLogo';
@@ -64,6 +68,7 @@ export function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [showSplash, setShowSplash] = useState(false);
   const [confetti, setConfetti] = useState(false);
+  const [dbConnected, setDbConnected] = useState(false);
   const [toasts, setToasts] = useState<ToastMsg[]>([]);
 
   const [hods, setHods] = useState<HodAccount[]>(init.hods);
@@ -79,6 +84,21 @@ export function App() {
     const id = Date.now() + Math.random();
     setToasts((prev) => [...prev, { id, type, text }]);
     setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 4000);
+  }, []);
+
+  useEffect(() => {
+    fetchServerState().then((remote) => {
+      if (!remote) return;
+      if (Array.isArray(remote.hods) && remote.hods.length) setHods(remote.hods);
+      if (Array.isArray(remote.staff) && remote.staff.length) setStaff(remote.staff);
+      if (Array.isArray(remote.reps)) setReps(remote.reps);
+      if (Array.isArray(remote.deptConfigs) && remote.deptConfigs.length) setDeptConfigs(remote.deptConfigs);
+      if (Array.isArray(remote.classes) && remote.classes.length) setClasses(remote.classes);
+      if (Array.isArray(remote.timetable) && remote.timetable.length) setTimetable(remote.timetable);
+      if (Array.isArray(remote.absences)) setAbsences(remote.absences);
+      if (Array.isArray(remote.substitutions)) setSubstitutions(remote.substitutions);
+      setDbConnected(true);
+    });
   }, []);
 
   useEffect(() => {
@@ -170,7 +190,7 @@ export function App() {
 
           <div className="header-meta">
             <span className="meta-chip tabular-nums"><Icon name="calendar" size={14} /> {activeDate}</span>
-            <span className="meta-chip"><Icon name="shield" size={14} /> Works offline</span>
+            <span className="meta-chip"><Icon name="shield" size={14} /> {dbConnected ? 'Supabase Live' : 'Local Cache'}</span>
             <button type="button" className="avatar-btn" aria-expanded={menuOpen} aria-label="User menu" onClick={() => setMenuOpen((o) => !o)}>
               <AvatarBadge name={session.displayName} />
               <span>{session.role.toUpperCase()}</span>
@@ -196,12 +216,41 @@ export function App() {
             reps={reps}
             onAddHod={(h) => {
               setHods((prev) => [...prev, h]);
-              if (!deptConfigs.some((d) => d.dept === h.dept)) setDeptConfigs((prev) => [...prev, { ...SEED_DEPT_CONFIGS[0], dept: h.dept }]);
+              void syncHod(h);
+              if (!deptConfigs.some((d) => d.dept === h.dept)) {
+                const cfg = { ...SEED_DEPT_CONFIGS[0], dept: h.dept };
+                setDeptConfigs((prev) => [...prev, cfg]);
+                void syncDeptConfig(cfg);
+              }
               pushToast('success', `HOD login created for ${h.dept}`);
             }}
-            onToggleHod={(id, field) => { setHods((prev) => prev.map((h) => (h.id === id ? { ...h, [field]: !h[field] } : h))); pushToast('info', 'HOD access updated'); }}
-            onToggleStaffAccess={(id) => { setStaff((prev) => prev.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s))); pushToast('info', 'Staff access updated'); }}
-            onToggleRepAccess={(id) => { setReps((prev) => prev.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r))); pushToast('info', 'Student Rep access updated'); }}
+            onToggleHod={(id, field) => {
+              setHods((prev) => prev.map((h) => {
+                if (h.id !== id) return h;
+                const next = { ...h, [field]: !h[field] };
+                void syncHod(next);
+                return next;
+              }));
+              pushToast('info', 'HOD access updated');
+            }}
+            onToggleStaffAccess={(id) => {
+              setStaff((prev) => prev.map((s) => {
+                if (s.id !== id) return s;
+                const next = { ...s, enabled: !s.enabled };
+                void syncStaff(next);
+                return next;
+              }));
+              pushToast('info', 'Staff access updated');
+            }}
+            onToggleRepAccess={(id) => {
+              setReps((prev) => prev.map((r) => {
+                if (r.id !== id) return r;
+                const next = { ...r, enabled: !r.enabled };
+                void syncRep(next);
+                return next;
+              }));
+              pushToast('info', 'Student Rep access updated');
+            }}
           />
         )}
 
@@ -220,21 +269,24 @@ export function App() {
             activeOrder={activeOrder}
             onDateChange={setActiveDate}
             onOrderChange={setActiveOrder}
-            onAddStaff={(s) => { setStaff((prev) => [...prev, s]); pushToast('success', `Staff profile ${s.code} created`); }}
-            onAddClass={(c) => { setClasses((prev) => (prev.some((x) => x.id === c.id) ? prev : [...prev, c])); pushToast('success', `Added ${c.id}`); }}
-            onUpdateDeptConfig={(cfg) => { setDeptConfigs((prev) => prev.map((d) => (d.dept === cfg.dept ? cfg : d))); pushToast('success', 'Department schedule saved'); }}
+            onAddStaff={(s) => { setStaff((prev) => [...prev, s]); void syncStaff(s); pushToast('success', `Staff profile ${s.code} created`); }}
+            onAddClass={(c) => { setClasses((prev) => (prev.some((x) => x.id === c.id) ? prev : [...prev, c])); void syncClass(c); pushToast('success', `Added ${c.id}`); }}
+            onUpdateDeptConfig={(cfg) => { setDeptConfigs((prev) => prev.map((d) => (d.dept === cfg.dept ? cfg : d))); void syncDeptConfig(cfg); pushToast('success', 'Department schedule saved'); }}
             onUpsertSlot={(slot) => {
               setTimetable((prev) => [...prev.filter((t) => !(t.classId === slot.classId && t.dayOrder === slot.dayOrder && t.hour === slot.hour)), slot]);
+              void syncTimetableSlot(slot);
               pushToast('success', `Updated ${slot.classId} Order ${slot.dayOrder} H${slot.hour}`);
             }}
             onApplyAbsenceAndSubs={(abs, subs) => {
               setAbsences((prev) => [...prev.filter((a) => !(a.date === abs.date && a.dayOrder === abs.dayOrder && a.staffId === abs.staffId)), abs]);
               setSubstitutions((prev) => [...prev.filter((s) => !(s.date === abs.date && s.dayOrder === abs.dayOrder && s.absentStaffId === abs.staffId)), ...subs]);
+              void syncAllocations(abs, subs);
               setConfetti(true); setTimeout(() => setConfetti(false), 1200);
               pushToast('success', `Allocated ${subs.length} substitute slot(s) for ${abs.date}`);
             }}
             onOverrideSub={(sub) => {
               setSubstitutions((prev) => [...prev.filter((s) => !(s.date === sub.date && s.dayOrder === sub.dayOrder && s.classId === sub.classId && s.hour === sub.hour)), sub]);
+              void syncAllocations(null, [sub]);
               setConfetti(true); setTimeout(() => setConfetti(false), 1200);
               pushToast('success', `Assigned substitute for Order ${sub.dayOrder} H${sub.hour}`);
             }}
@@ -252,7 +304,7 @@ export function App() {
             absences={absences}
             substitutions={substitutions}
             activeDate={activeDate}
-            onAddRep={(rep) => { setReps((prev) => [...prev, rep]); pushToast('success', `Student Rep ${rep.userId} created`); }}
+            onAddRep={(rep) => { setReps((prev) => [...prev, rep]); void syncRep(rep); pushToast('success', `Student Rep ${rep.userId} created`); }}
           />
         )}
 
